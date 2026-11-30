@@ -1,10 +1,10 @@
 import sys
 from pathlib import Path
 
-from copilot.parsing import parse_html
+from copilot.parsing import parse_file
 
 path = Path(sys.argv[1]) if len(sys.argv) > 1 else min(Path("data/raw").glob("*"))
-text = parse_html(path)
+text = parse_file(path)
 
 out = Path("data/text") / f"{path.stem}.txt"
 out.parent.mkdir(parents=True, exist_ok=True)
