@@ -3,13 +3,20 @@ from pathlib import Path
 
 from copilot.parsing import parse_file
 
-RAW_DIR = Path("data/raw")
+SOURCE_DIRS = [Path("data/raw"), Path("data/extra")]
+HTML_TYPES = {".htm", ".html"}
 TEXT_DIR = Path("data/text")
 MIN_CHARS = 50_000
 
 
 def main() -> None:
-    files = sorted(RAW_DIR.glob("*"))
+    files = sorted(
+        p
+        for d in SOURCE_DIRS
+        if d.exists()
+        for p in d.glob("*")
+        if p.is_file() and "Zone.Identifier" not in p.name
+    )
     if not files:
         raise SystemExit("data/raw is empty. Run scripts/download_filings.py first.")
     TEXT_DIR.mkdir(parents=True, exist_ok=True)
@@ -33,12 +40,15 @@ def main() -> None:
         done += 1
 
         flags = []
-        if len(text) < MIN_CHARS:
-            flags.append("SHORT")
-        if "risk factors" not in text.lower():
-            flags.append("NO-RISK-FACTORS")
-        if "us-gaap:" in text:
-            flags.append("XBRL-JUNK")
+        if not text.strip():
+            flags.append("EMPTY")
+        if path.suffix.lower() in HTML_TYPES:
+            if len(text) < MIN_CHARS:
+                flags.append("SHORT")
+            if "risk factors" not in text.lower():
+                flags.append("NO-RISK-FACTORS")
+            if "us-gaap:" in text:
+                flags.append("XBRL-JUNK")
         if flags:
             flagged += 1
 
@@ -46,6 +56,8 @@ def main() -> None:
         print(
             f"[{i}/{len(files)}] {path.name} | {len(text):,} chars | {seconds:.0f}s | {' '.join(flags)}"
         )
+        if path.suffix.lower() not in HTML_TYPES:
+            print("    preview:", text[:150].replace("\n", " / "))
 
     print(f"\nParsed: {done} | Skipped: {skipped} | Failed: {failed} | Flagged: {flagged}")
 

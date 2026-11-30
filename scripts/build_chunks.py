@@ -6,6 +6,7 @@ from copilot.chunking import build_chunks
 
 MANIFEST = Path("data/manifest.json")
 TEXT_DIR = Path("data/text")
+EXTRA_DIR = Path("data/extra")
 OUT_FILE = Path("data/chunks.jsonl")
 
 
@@ -34,6 +35,26 @@ def main():
             f"{f['ticker']:6} {f['period']} | {len(names):2} sections | "
             f"{len(chunks):4} chunks | {' '.join(flags)}"
         )
+
+    for path in sorted(EXTRA_DIR.glob("*")):
+        if not path.is_file() or "Zone.Identifier" in path.name:
+            continue
+        text_path = TEXT_DIR / f"{path.stem}.txt"
+        if not text_path.exists():
+            print(f"MISSING {text_path.name}")
+            continue
+        meta = {
+            "ticker": "EXTRA",
+            "company": path.stem,
+            "cik": "",
+            "form": path.suffix.lstrip("."),
+            "filing_date": "",
+            "period": "",
+            "accession": path.stem,
+        }
+        chunks = build_chunks(text_path.read_text(encoding="utf-8"), meta, access_level="internal")
+        all_chunks.extend(chunks)
+        print(f"EXTRA  {path.name:34} | {len(chunks):3} chunks")
 
     with OUT_FILE.open("w", encoding="utf-8") as out:
         for chunk in all_chunks:
