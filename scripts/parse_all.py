@@ -1,7 +1,7 @@
 import time
 from pathlib import Path
 
-from copilot.parsing import parse_html
+from copilot.parsing import parse_file
 
 RAW_DIR = Path("data/raw")
 TEXT_DIR = Path("data/text")
@@ -23,7 +23,7 @@ def main() -> None:
 
         start = time.time()
         try:
-            text = parse_html(path)
+            text = parse_file(path)
         except Exception as exc:  # noqa: BLE001 - one bad file must not stop the batch
             failed += 1
             print(f"[{i}/{len(files)}] FAILED {path.name}: {exc}")
