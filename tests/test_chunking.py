@@ -51,3 +51,11 @@ def test_build_chunks_adds_metadata():
     assert len({c["chunk_id"] for c in chunks}) == len(chunks)
     risk = [c for c in chunks if c["section_name"] == "Risk Factors"]
     assert "Rates may rise" in risk[0]["text"]
+
+
+def test_split_sections_merges_repeated_page_headers():
+    page = "Item 7\n" + "Revenue grew. " * 40 + "\n"
+    text = "Item 1. Business\n" + "We make phones. " * 40 + "\n" + page * 3
+    sections = split_sections(text)
+    mdna = next(s for s in sections if s["item"] == "7")
+    assert mdna["body"].count("Revenue grew.") >= 120

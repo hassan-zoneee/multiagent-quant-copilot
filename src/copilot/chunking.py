@@ -31,21 +31,26 @@ SECTION_NAMES = {
 
 def split_sections(text: str, min_chars: int = 300) -> list[dict]:
     matches = list(ITEM_RE.finditer(text))
-    best: dict[str, dict] = {}
-
+    groups: list[list] = []  # each entry is [item, start, end]
     for i, m in enumerate(matches):
+        item = m.group(1).upper()
         end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        body = text[m.start() : end].strip()
+        if groups and groups[-1][0] == item:
+            groups[-1][2] = end  # same heading again, like a page header: keep going
+        else:
+            groups.append([item, m.start(), end])
+
+    best: dict[str, dict] = {}
+    for item, start, end in groups:
+        body = text[start:end].strip()
         if len(body) < min_chars:
             continue
-
-        item = m.group(1).upper()
         if item not in best or len(body) > len(best[item]["body"]):
             best[item] = {
                 "item": item,
                 "name": SECTION_NAMES.get(item, f"Item {item}"),
                 "body": body,
-                "start": m.start(),
+                "start": start,
             }
 
     sections = sorted(best.values(), key=lambda s: s["start"])
