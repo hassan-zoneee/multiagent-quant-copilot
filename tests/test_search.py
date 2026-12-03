@@ -5,7 +5,7 @@ import psycopg
 import pytest
 from pgvector.psycopg import register_vector
 
-from copilot import config, vector_search
+from copilot import config, search
 
 TEST_DB = "copilot_test"
 SCHEMA = Path(__file__).resolve().parent.parent / "db" / "schema.sql"
@@ -74,19 +74,28 @@ def test_db(monkeypatch):
 
 
 def test_search_orders_by_similarity(test_db, monkeypatch):
-    monkeypatch.setattr(vector_search, "embed_query", lambda question: vec(0))
-    results = vector_search.vector_search("anything", k=3)
+    monkeypatch.setattr(search, "embed_query", lambda question: vec(0))
+    results = search.vector_search("anything", k=3)
     assert results[0]["chunk_id"] == "a"
     assert results[0]["score"] == pytest.approx(1.0, abs=1e-4)
 
 
 def test_search_ignores_chunks_without_embedding(test_db, monkeypatch):
-    monkeypatch.setattr(vector_search, "embed_query", lambda question: vec(0))
-    ids = {r["chunk_id"] for r in vector_search.vector_search("anything", k=10)}
+    monkeypatch.setattr(search, "embed_query", lambda question: vec(0))
+    ids = {r["chunk_id"] for r in search.vector_search("anything", k=10)}
     assert ids == {"a", "b", "c"}
 
 
 def test_search_ticker_filter(test_db, monkeypatch):
-    monkeypatch.setattr(vector_search, "embed_query", lambda question: vec(0))
-    results = vector_search.vector_search("anything", k=10, ticker="AAA")
+    monkeypatch.setattr(search, "embed_query", lambda question: vec(0))
+    results = search.vector_search("anything", k=10, ticker="AAA")
     assert {r["chunk_id"] for r in results} == {"a", "c"}
+
+
+def test_rrf_rank_chunks_found_by_both():
+    vec = [{"chunk_id": "a", "score": 0.9}, {"chunk_id": "b", "score": 0.8}]
+    kw = [{"chunk_id": "c", "score": 0.5}, {"chunk_id": "b", "score": 0.4}]
+    merged = search.reciprocal_rank_fusion({"vector": vec, "keyword": kw})
+    assert merged[0]["chunk_id"] == "b"
+    assert merged[0]["vector_rank"] == 2 and merged[0]["keyword_rank"] == 2
+    assert {r["chunk_id"] for r in merged} == {"a", "b", "c"}

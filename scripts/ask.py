@@ -1,6 +1,6 @@
 import argparse
 
-from copilot.vector_search import vector_search
+from copilot.search import vector_search
 
 
 def main():
