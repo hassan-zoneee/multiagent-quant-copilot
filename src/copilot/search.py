@@ -5,6 +5,7 @@ from psycopg.rows import dict_row
 
 from copilot.db import get_connection
 from copilot.embeddings import embed_query
+from copilot.rerank import rerank
 
 VECTOR_SEARCH_SQL = """
 SELECT chunk_id, ticker, company, section_name, period, filing_date,
@@ -12,17 +13,29 @@ SELECT chunk_id, ticker, company, section_name, period, filing_date,
        1 - (embedding <=> %(vec)s) AS score
 FROM chunks
 WHERE embedding IS NOT NULL
-  AND (%(ticker)s::text IS NULL OR ticker = %(ticker)s)
-  AND (%(section)s::text IS NULL OR section_name = %(section)s)
+    AND (%(ticker)s::text IS NULL OR ticker = %(ticker)s)
+    AND (%(section)s::text IS NULL OR section_name = %(section)s)
+    AND (NOT %(latest)s OR filing_date IS NULL
+        OR (ticker, filing_date) IN (SELECT ticker, max(filing_date) FROM chunks GROUP BY ticker))
 ORDER BY embedding <=> %(vec)s
 LIMIT %(k)s
 """
 
 
 def vector_search(
-    question: str, k: int = 5, ticker: str | None = None, section: str | None = None
+    question: str,
+    k: int = 5,
+    ticker: str | None = None,
+    section: str | None = None,
+    latest_only: bool = False,
 ) -> list[dict]:
-    params = {"vec": embed_query(question), "ticker": ticker, "section": section, "k": k}
+    params = {
+        "vec": embed_query(question),
+        "ticker": ticker,
+        "section": section,
+        "latest": latest_only,
+        "k": k,
+    }
 
     with get_connection() as conn:
         register_vector(conn)
@@ -39,21 +52,33 @@ SELECT chunk_id, ticker, company, section_name, period, filing_date,
        ts_rank(fts, query) AS score
 FROM chunks, to_tsquery('english', %(question)s) AS query
 WHERE fts @@ query
-  AND (%(ticker)s::text IS NULL OR ticker = %(ticker)s)
-  AND (%(section)s::text IS NULL OR section_name = %(section)s)
+    AND (%(ticker)s::text IS NULL OR ticker = %(ticker)s)
+    AND (%(section)s::text IS NULL OR section_name = %(section)s)
+    AND (NOT %(latest)s OR filing_date IS NULL
+       OR (ticker, filing_date) IN (SELECT ticker, max(filing_date) FROM chunks GROUP BY ticker))
 ORDER BY score DESC
 LIMIT %(k)s
 """
 
 
 def keyword_search(
-    question: str, k: int = 5, ticker: str | None = None, section: str | None = None
+    question: str,
+    k: int = 5,
+    ticker: str | None = None,
+    section: str | None = None,
+    latest_only: bool = False,
 ) -> list[dict]:
     words = re.findall(r"[a-z0-9]+", question.lower())
     if not words:
         return []
 
-    params = {"question": " | ".join(words), "ticker": ticker, "section": section, "k": k}
+    params = {
+        "question": " | ".join(words),
+        "ticker": ticker,
+        "section": section,
+        "latest": latest_only,
+        "k": k,
+    }
     with get_connection() as conn, conn.cursor(row_factory=dict_row) as cur:
         cur.execute(KEYWORD_SQL, params)
         return cur.fetchall()
@@ -82,7 +107,39 @@ def hybrid_search(
     candidates: int = 20,
     ticker: str | None = None,
     section: str | None = None,
+    latest_only: bool = False,
 ) -> list[dict]:
-    vector_ranked = vector_search(question, k=candidates, ticker=ticker, section=section)
-    keyword_ranked = keyword_search(question, k=candidates, ticker=ticker, section=section)
-    return reciprocal_rank_fusion({"vector": vector_ranked, "keyword": keyword_ranked})[:k]
+    vec = vector_search(
+        question, k=candidates, ticker=ticker, section=section, latest_only=latest_only
+    )
+    kw = keyword_search(
+        question, k=candidates, ticker=ticker, section=section, latest_only=latest_only
+    )
+    return reciprocal_rank_fusion({"vector": vec, "keyword": kw})[:k]
+
+
+# ----------------------------------
+
+MODES = ("vector", "hybrid", "vector-rerank", "hybrid-rerank")
+
+
+def retrieve(
+    question: str,
+    mode: str = "vector-rerank",
+    k: int = 5,
+    pool: int = 20,
+    ticker: str | None = None,
+    section: str | None = None,
+    latest_only: bool = False,
+) -> list[dict]:
+    """One entry point for every search mode."""
+    opts = {"ticker": ticker, "section": section, "latest_only": latest_only}
+    if mode == "vector":
+        return vector_search(question, k=k, **opts)
+    if mode == "hybrid":
+        return hybrid_search(question, k=k, **opts)
+    if mode == "vector-rerank":
+        return rerank(question, vector_search(question, k=pool, **opts), k=k)
+    if mode == "hybrid-rerank":
+        return rerank(question, hybrid_search(question, k=pool, candidates=pool, **opts), k=k)
+    raise ValueError(f"Unknown mode: {mode}")

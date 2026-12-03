@@ -1,3 +1,4 @@
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -99,3 +100,41 @@ def test_rrf_rank_chunks_found_by_both():
     assert merged[0]["chunk_id"] == "b"
     assert merged[0]["vector_rank"] == 2 and merged[0]["keyword_rank"] == 2
     assert {r["chunk_id"] for r in merged} == {"a", "b", "c"}
+
+
+def test_latest_only_keeps_newest_filing(test_db, monkeypatch):
+    monkeypatch.setattr(search, "embed_query", lambda question: vec(0))
+    with search.get_connection() as conn:
+        register_vector(conn)
+        for chunk_id, filed in [("old", date(2023, 1, 1)), ("new", date(2025, 1, 1))]:
+            conn.execute(
+                "INSERT INTO chunks (chunk_id, ticker, company, accession, filing_date, "
+                "section_name, text, embedding) "
+                "VALUES (%s, 'ZZZ', 'ZZZ Inc', %s, %s, 'Risk Factors', 'x', %s)",
+                (chunk_id, f"acc-{chunk_id}", filed, vec(3)),
+            )
+    everything = search.vector_search("q", k=20, ticker="ZZZ")
+    newest = search.vector_search("q", k=20, ticker="ZZZ", latest_only=True)
+    undated = search.vector_search("q", k=20, ticker="AAA", latest_only=True)
+    assert {r["chunk_id"] for r in everything} == {"old", "new"}
+    assert {r["chunk_id"] for r in newest} == {"new"}
+    assert {r["chunk_id"] for r in undated} == {"a", "c"}
+
+
+def test_retrieve_unknown_mode():
+    with pytest.raises(ValueError):
+        search.retrieve("q", mode="nope")
+
+
+def test_retrieve_rerank_modes_use_a_bigger_pool(monkeypatch):
+    seen = {}
+
+    def fake_vector(question, k, ticker, section, latest_only):
+        seen["k"] = k
+        return [{"chunk_id": "a", "text": "t"}]
+
+    monkeypatch.setattr(search, "vector_search", fake_vector)
+    monkeypatch.setattr(search, "rerank", lambda question, rows, k: rows[:k])
+    out = search.retrieve("q", mode="vector-rerank", k=3, pool=20)
+    assert seen["k"] == 20
+    assert out == [{"chunk_id": "a", "text": "t"}]

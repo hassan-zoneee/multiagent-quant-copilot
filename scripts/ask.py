@@ -1,6 +1,6 @@
 import argparse
 
-from copilot.search import vector_search
+from copilot.search import MODES, retrieve
 
 
 def main():
@@ -9,15 +9,25 @@ def main():
     parser.add_argument("--ticker")
     parser.add_argument("--section")
     parser.add_argument("-k", type=int, default=5)
+    parser.add_argument("--mode", default="vector-rerank", choices=MODES)
+    parser.add_argument("--latest", action="store_true")
     args = parser.parse_args()
 
     question = " ".join(args.question)
-    results = vector_search(question, k=args.k, ticker=args.ticker, section=args.section)
+    results = retrieve(
+        question,
+        mode=args.mode,
+        k=args.k,
+        ticker=args.ticker,
+        section=args.section,
+        latest_only=args.latest,
+    )
 
     print(f"Question: {question}\n")
     for i, r in enumerate(results, start=1):
+        score = r.get("rerank_score", r.get("rrf_score", r.get("score")))
         print(
-            f"{i}. [{r['score']:.3f}] {r['ticker']} | {r['section_name']} | "
+            f"{i}. [{score:.3f}] {r['ticker']} | {r['section_name']} | "
             f"period {r['period']} | {r['chunk_id']}"
         )
         print("   " + r["text"][:300].replace("\n", " ") + "...\n")
