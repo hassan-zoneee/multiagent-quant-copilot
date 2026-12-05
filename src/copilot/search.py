@@ -13,10 +13,11 @@ SELECT chunk_id, ticker, company, section_name, period, filing_date,
        1 - (embedding <=> %(vec)s) AS score
 FROM chunks
 WHERE embedding IS NOT NULL
+    AND access_level = ANY(%(levels)s::text[])
     AND (%(ticker)s::text IS NULL OR ticker = %(ticker)s)
     AND (%(section)s::text IS NULL OR section_name = %(section)s)
     AND (NOT %(latest)s OR filing_date IS NULL
-        OR (ticker, filing_date) IN (SELECT ticker, max(filing_date) FROM chunks GROUP BY ticker))
+        OR (ticker, filing_date) IN (SELECT ticker, max(filing_date) FROM chunks WHERE access_level = ANY(%(levels)s::text[]) GROUP BY ticker))
 ORDER BY embedding <=> %(vec)s
 LIMIT %(k)s
 """
@@ -28,6 +29,7 @@ def vector_search(
     ticker: str | None = None,
     section: str | None = None,
     latest_only: bool = False,
+    access_levels: tuple[str, ...] = ("public",),
 ) -> list[dict]:
     params = {
         "vec": embed_query(question),
@@ -35,6 +37,7 @@ def vector_search(
         "section": section,
         "latest": latest_only,
         "k": k,
+        "levels": list(access_levels),
     }
 
     with get_connection() as conn:
@@ -52,10 +55,11 @@ SELECT chunk_id, ticker, company, section_name, period, filing_date,
        ts_rank(fts, query) AS score
 FROM chunks, to_tsquery('english', %(question)s) AS query
 WHERE fts @@ query
+    AND access_level = ANY(%(levels)s::text[])
     AND (%(ticker)s::text IS NULL OR ticker = %(ticker)s)
     AND (%(section)s::text IS NULL OR section_name = %(section)s)
     AND (NOT %(latest)s OR filing_date IS NULL
-       OR (ticker, filing_date) IN (SELECT ticker, max(filing_date) FROM chunks GROUP BY ticker))
+       OR (ticker, filing_date) IN (SELECT ticker, max(filing_date) FROM chunks WHERE access_level = ANY(%(levels)s::text[]) GROUP BY ticker))
 ORDER BY score DESC
 LIMIT %(k)s
 """
@@ -67,6 +71,7 @@ def keyword_search(
     ticker: str | None = None,
     section: str | None = None,
     latest_only: bool = False,
+    access_levels: tuple[str, ...] = ("public",),
 ) -> list[dict]:
     words = re.findall(r"[a-z0-9]+", question.lower())
     if not words:
@@ -78,6 +83,7 @@ def keyword_search(
         "section": section,
         "latest": latest_only,
         "k": k,
+        "levels": list(access_levels),
     }
     with get_connection() as conn, conn.cursor(row_factory=dict_row) as cur:
         cur.execute(KEYWORD_SQL, params)
@@ -108,12 +114,23 @@ def hybrid_search(
     ticker: str | None = None,
     section: str | None = None,
     latest_only: bool = False,
+    access_levels: tuple[str, ...] = ("public",),
 ) -> list[dict]:
     vec = vector_search(
-        question, k=candidates, ticker=ticker, section=section, latest_only=latest_only
+        question,
+        k=candidates,
+        ticker=ticker,
+        section=section,
+        latest_only=latest_only,
+        access_levels=access_levels,
     )
     kw = keyword_search(
-        question, k=candidates, ticker=ticker, section=section, latest_only=latest_only
+        question,
+        k=candidates,
+        ticker=ticker,
+        section=section,
+        latest_only=latest_only,
+        access_levels=access_levels,
     )
     return reciprocal_rank_fusion({"vector": vec, "keyword": kw})[:k]
 
@@ -131,9 +148,15 @@ def retrieve(
     ticker: str | None = None,
     section: str | None = None,
     latest_only: bool = False,
+    access_levels: tuple[str, ...] = ("public",),
 ) -> list[dict]:
     """One entry point for every search mode."""
-    opts = {"ticker": ticker, "section": section, "latest_only": latest_only}
+    opts = {
+        "ticker": ticker,
+        "section": section,
+        "latest_only": latest_only,
+        "access_levels": access_levels,
+    }
     if mode == "vector":
         return vector_search(question, k=k, **opts)
     if mode == "hybrid":

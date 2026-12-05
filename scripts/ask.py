@@ -1,6 +1,7 @@
 import argparse
 
 from copilot.search import MODES, retrieve
+from copilot.security import ROLE_ACCESS, levels_for
 
 
 def main():
@@ -11,6 +12,7 @@ def main():
     parser.add_argument("-k", type=int, default=5)
     parser.add_argument("--mode", default="vector-rerank", choices=MODES)
     parser.add_argument("--latest", action="store_true")
+    parser.add_argument("--role", default="analyst", choices=list(ROLE_ACCESS))
     args = parser.parse_args()
 
     question = " ".join(args.question)
@@ -21,6 +23,7 @@ def main():
         ticker=args.ticker,
         section=args.section,
         latest_only=args.latest,
+        access_levels=levels_for(args.role),
     )
 
     print(f"Question: {question}\n")

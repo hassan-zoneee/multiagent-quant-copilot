@@ -7,6 +7,7 @@ import pytest
 from pgvector.psycopg import register_vector
 
 from copilot import config, search
+from copilot.security import levels_for
 
 TEST_DB = "copilot_test"
 SCHEMA = Path(__file__).resolve().parent.parent / "db" / "schema.sql"
@@ -129,7 +130,7 @@ def test_retrieve_unknown_mode():
 def test_retrieve_rerank_modes_use_a_bigger_pool(monkeypatch):
     seen = {}
 
-    def fake_vector(question, k, ticker, section, latest_only):
+    def fake_vector(question, k, **filters):
         seen["k"] = k
         return [{"chunk_id": "a", "text": "t"}]
 
@@ -138,3 +139,48 @@ def test_retrieve_rerank_modes_use_a_bigger_pool(monkeypatch):
     out = search.retrieve("q", mode="vector-rerank", k=3, pool=20)
     assert seen["k"] == 20
     assert out == [{"chunk_id": "a", "text": "t"}]
+
+
+def add_chunk(chunk_id, ticker, level, v, filed=None, text="x"):
+    with search.get_connection() as conn:
+        register_vector(conn)
+        conn.execute(
+            "INSERT INTO chunks (chunk_id, ticker, company, accession, filing_date, "
+            "access_level, section_name, text, embedding) "
+            "VALUES (%s, %s, %s, %s, %s, %s, 'Risk Factors', %s, %s)",
+            (chunk_id, ticker, f"{ticker} Inc", f"acc-{chunk_id}", filed, level, text, v),
+        )
+
+
+def test_security_trimming_hides_internal_chunks(test_db, monkeypatch):
+    monkeypatch.setattr(search, "embed_query", lambda question: vec(0))
+    add_chunk("secret", "SEC", "internal", vec(0))  # the best possible match, but restricted
+    analyst = search.vector_search("q", k=20, access_levels=levels_for("analyst"))
+    compliance = search.vector_search("q", k=20, access_levels=levels_for("compliance"))
+    assert "secret" not in {r["chunk_id"] for r in analyst}
+    assert "secret" in {r["chunk_id"] for r in compliance}
+
+
+def test_unknown_role_gets_nothing(test_db, monkeypatch):
+    monkeypatch.setattr(search, "embed_query", lambda question: vec(0))
+    assert search.vector_search("q", k=20, access_levels=levels_for("hacker")) == []
+
+
+def test_keyword_search_also_trims(test_db):
+    add_chunk("kw-secret", "SEC", "internal", vec(5), text="zebra stripes")
+    add_chunk("kw-public", "PUB", "public", vec(6), text="zebra herd")
+    analyst = search.keyword_search("zebra", k=20, access_levels=levels_for("analyst"))
+    compliance = search.keyword_search("zebra", k=20, access_levels=levels_for("compliance"))
+    assert {r["chunk_id"] for r in analyst} == {"kw-public"}
+    assert {r["chunk_id"] for r in compliance} == {"kw-public", "kw-secret"}
+
+
+def test_latest_only_ignores_hidden_newer_filings(test_db, monkeypatch):
+    monkeypatch.setattr(search, "embed_query", lambda question: vec(0))
+    add_chunk("pub-2023", "YYY", "public", vec(7), filed=date(2023, 1, 1))
+    add_chunk("int-2025", "YYY", "internal", vec(8), filed=date(2025, 1, 1))
+    opts = {"k": 20, "ticker": "YYY", "latest_only": True}
+    analyst = search.vector_search("q", access_levels=levels_for("analyst"), **opts)
+    compliance = search.vector_search("q", access_levels=levels_for("compliance"), **opts)
+    assert {r["chunk_id"] for r in analyst} == {"pub-2023"}
+    assert {r["chunk_id"] for r in compliance} == {"int-2025"}
